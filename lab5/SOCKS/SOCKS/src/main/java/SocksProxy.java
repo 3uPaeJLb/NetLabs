@@ -6,13 +6,12 @@ import java.util.Set;
 
 public class SocksProxy {
 
-    private static final long NO_DEADLINE = Long.MAX_VALUE;
     private static final int MAX_ACCEPTS_PER_TICK = 64;
+    private static final int MAX_EVENTS_PER_TICK = 256;
 
     private final Selector selector;
     private final ServerSocketChannel server;
     private final DnsResolver dns;
-    private long nextDnsDeadline = NO_DEADLINE;
     private final String authUser;
     private final String authPass;
 
@@ -37,26 +36,33 @@ public class SocksProxy {
         Log.info("event loop started");
         try {
             while (!Thread.currentThread().isInterrupted()) {
-                if (nextDnsDeadline == NO_DEADLINE) {
-                    selector.select();
-                } else {
-                    long timeout = nextDnsDeadline - System.currentTimeMillis();
-                    if (timeout <= 0) selector.selectNow();
-                    else selector.select(timeout);
+                long timeout = dns.onTick();
+                Set<SelectionKey> keys = selector.selectedKeys();
+
+                if (keys.isEmpty()) {
+                    if (timeout == Long.MAX_VALUE) {
+                        selector.select();
+                    } else if (timeout <= 0) {
+                        selector.selectNow();
+                    } else {
+                        selector.select(timeout);
+                    }
+                    keys = selector.selectedKeys();
                 }
 
-                Set<SelectionKey> keys = selector.selectedKeys();
                 if (!keys.isEmpty()) {
                     Iterator<SelectionKey> it = keys.iterator();
-                    while (it.hasNext()) {
-                        SelectionKey k = it.next();
+                    int processed = 0;
+                    while (it.hasNext() && processed < MAX_EVENTS_PER_TICK) {
+                        SelectionKey key = it.next();
                         it.remove();
+                        processed++;
                         try {
-                            handleKey(k);
+                            handleKey(key);
                         } catch (CancelledKeyException e) {
-                            Log.debug("cancelled key: %s", k);
+                            Log.debug("cancelled key: %s", key);
                         } catch (IOException e) {
-                            Object att = k.attachment();
+                            Object att = key.attachment();
                             if (att instanceof ClientSession cs) {
                                 Log.warn("I/O error in session %s: %s", cs.tag(), e.toString());
                                 cs.closeAll("io error: " + e.getMessage());
@@ -64,42 +70,45 @@ public class SocksProxy {
                                 Log.error("I/O error: %s", e.toString());
                             }
                         } catch (RuntimeException e) {
-                            Object att = k.attachment();
+                            Object att = key.attachment();
                             if (att instanceof ClientSession cs) cs.closeAll("runtime: " + e);
                             Log.error("unexpected error: %s", e);
                             e.printStackTrace();
                         }
                     }
                 }
-
-                try {
-                    nextDnsDeadline = dns.onTick();
-                } catch (RuntimeException e) {
-                    Log.error("dns tick error: %s", e);
-                }
             }
         } catch (IOException e) {
             Log.error("fatal: %s", e.toString());
         } finally {
+            try { server.close(); } catch (IOException ignored) {}
+            try { dns.close(); } catch (IOException ignored) {}
+            try { selector.close(); } catch (IOException ignored) {}
             Log.info("event loop stopped");
         }
     }
 
-    private void handleKey(SelectionKey k) throws IOException {
-        if (!k.isValid()) return;
-        Object att = k.attachment();
+    private void handleKey(SelectionKey key) throws IOException {
+        if (!key.isValid()) return;
+        Object att = key.attachment();
 
-        if (k.isAcceptable()) { acceptNew(); return; }
-        if (att == dns) { if (k.isReadable()) dns.onReadable(); return; }
-        if (att instanceof ClientSession cs) handleSession(cs, k);
+        if (key.isAcceptable()) {
+            acceptNew();
+            return;
+        }
+        if (att == dns) {
+            if (key.isReadable()) dns.onReadable();
+            return;
+        }
+        if (att instanceof ClientSession cs) handleSession(cs, key);
     }
 
-    private void handleSession(ClientSession cs, SelectionKey k) throws IOException {
+    private void handleSession(ClientSession cs, SelectionKey key) throws IOException {
         if (cs.closed) return;
-        if (Log.isDebug()) Log.debug("%s ready %s", cs.tag(), describeOps(k.readyOps()));
+        if (Log.isDebug()) Log.debug("%s ready %s", cs.tag(), describeOps(key.readyOps()));
 
-        if (k.channel() == cs.client) {
-            if (k.isValid() && k.isReadable()) cs.readFromClient();
+        if (key.channel() == cs.client) {
+            if (key.isValid() && key.isReadable()) cs.readFromClient();
             if (cs.closed) return;
             if (cs.state == ClientSession.State.GREETING
                     || cs.state == ClientSession.State.AUTHENTICATING
@@ -107,9 +116,9 @@ public class SocksProxy {
                 cs.tryAdvance(this);
             }
             if (cs.closed) return;
-            if (k.isValid() && k.isWritable()) cs.writeToClient();
-        } else if (k.channel() == cs.remote) {
-            if (k.isValid() && k.isConnectable()) {
+            if (key.isValid() && key.isWritable()) cs.writeToClient();
+        } else if (key.channel() == cs.remote) {
+            if (key.isValid() && key.isConnectable()) {
                 boolean connected;
                 try {
                     connected = cs.remote.finishConnect();
@@ -122,9 +131,9 @@ public class SocksProxy {
                 cs.onConnected();
                 if (cs.closed) return;
             }
-            if (k.isValid() && k.isReadable()) cs.readFromRemote();
+            if (key.isValid() && key.isReadable()) cs.readFromRemote();
             if (cs.closed) return;
-            if (k.isValid() && k.isWritable()) cs.writeToRemote();
+            if (key.isValid() && key.isWritable()) cs.writeToRemote();
         }
 
         cs.pump();
@@ -136,11 +145,16 @@ public class SocksProxy {
         int accepted = 0;
         while (accepted < MAX_ACCEPTS_PER_TICK && (ch = server.accept()) != null) {
             accepted++;
-            ch.configureBlocking(false);
-            ClientSession cs = new ClientSession(ch, this, authUser, authPass);
-            SelectionKey k = ch.register(selector, SelectionKey.OP_READ, cs);
-            cs.attachClient(k);
-            Log.info("accepted %s", cs.tag());
+            try {
+                ch.configureBlocking(false);
+                ClientSession cs = new ClientSession(ch, this, authUser, authPass);
+                SelectionKey key = ch.register(selector, SelectionKey.OP_READ, cs);
+                cs.attachClient(key);
+                Log.info("accepted %s", cs.tag());
+            } catch (IOException | RuntimeException e) {
+                try { ch.close(); } catch (IOException ignored) {}
+                throw e;
+            }
         }
     }
 

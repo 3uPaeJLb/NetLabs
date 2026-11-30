@@ -34,7 +34,7 @@ public class Buffers {
         if (buf == null) return null;
         buf.flip();
         return buf;
-    }
+    }   
 
     public static ByteBuffer toWriteMode(ByteBuffer buf) {
         if (buf == null) return null;

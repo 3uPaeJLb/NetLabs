@@ -305,6 +305,10 @@ public class DnsResolver {
         }
     }
 
+    public void close() throws IOException {
+        channel.close();
+    }
+
     public long onTick() {
         if (pending.isEmpty()) return Long.MAX_VALUE;
         long now = System.nanoTime();
