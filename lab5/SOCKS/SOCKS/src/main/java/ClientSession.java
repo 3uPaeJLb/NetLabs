@@ -94,7 +94,14 @@ public class ClientSession {
             ByteBuffer grown = Buffers.ensureWritable(clientIn, want, MAX_BUFFER);
             if (grown == null) return;
             clientIn = grown;
-            int n = client.read(clientIn);
+            int savedLimit = clientIn.limit();
+            clientIn.limit(clientIn.position() + want);
+            int n;
+            try {
+                n = client.read(clientIn);
+            } finally {
+                clientIn.limit(savedLimit);
+            }
             if (n < 0) { clientEof = true; return; }
             if (n == 0) return;
             readBudgetLeft -= n;
@@ -110,7 +117,14 @@ public class ClientSession {
             ByteBuffer grown = Buffers.ensureWritable(remoteIn, want, MAX_BUFFER);
             if (grown == null) return;
             remoteIn = grown;
-            int n = remote.read(remoteIn);
+            int savedLimit = remoteIn.limit();
+            remoteIn.limit(remoteIn.position() + want);
+            int n;
+            try {
+                n = remote.read(remoteIn);
+            } finally {
+                remoteIn.limit(savedLimit);
+            }
             if (n < 0) { remoteEof = true; return; }
             if (n == 0) return;
             readBudgetLeft -= n;
@@ -166,14 +180,14 @@ public class ClientSession {
         Log.debug("%s greeting methods=[%s] noAuth=%s userPass=%s", tag(), methods, noAuth, userPass);
 
         if (reqUser != null && reqPass != null && userPass) {
-            if (!enqueueClientOut(new byte[]{SOCKS_VERSION, AUTH_METHOD_USERPASS})) return;
+            if (!enqueueClientOutOrClose(new byte[]{SOCKS_VERSION, AUTH_METHOD_USERPASS})) return;
             state = State.AUTHENTICATING;
         } else if (noAuth) {
-            if (!enqueueClientOut(new byte[]{SOCKS_VERSION, AUTH_METHOD_NONE})) return;
+            if (!enqueueClientOutOrClose(new byte[]{SOCKS_VERSION, AUTH_METHOD_NONE})) return;
             state = State.REQUEST;
         } else {
             Log.info("%s no acceptable auth method", tag());
-            if (!enqueueClientOut(new byte[]{SOCKS_VERSION, AUTH_METHOD_NO_ACCEPTABLE})) return;
+            if (!enqueueClientOutOrClose(new byte[]{SOCKS_VERSION, AUTH_METHOD_NO_ACCEPTABLE})) return;
             enterClosing();
         }
     }
@@ -208,11 +222,11 @@ public class ClientSession {
 
         if (reqUser.equals(user) && reqPass.equals(pass)) {
             Log.info("%s auth success for user '%s'", tag(), user);
-            if (!enqueueClientOut(new byte[]{AUTH_VERSION, AUTH_STATUS_OK})) return;
+            if (!enqueueClientOutOrClose(new byte[]{AUTH_VERSION, AUTH_STATUS_OK})) return;
             state = State.REQUEST;
         } else {
             Log.warn("%s auth failed for user '%s'", tag(), user);
-            if (!enqueueClientOut(new byte[]{AUTH_VERSION, AUTH_STATUS_FAIL})) return;
+            if (!enqueueClientOutOrClose(new byte[]{AUTH_VERSION, AUTH_STATUS_FAIL})) return;
             enterClosing();
         }
     }
@@ -323,7 +337,7 @@ public class ClientSession {
         } catch (IOException ignored) {}
         Log.info("%s connected to %s:%d (bnd %s:%d)", tag(), ipString(dstAddr), dstPort,
                 ipString(bndAddr), bndPort);
-        if (!enqueueClientOut(new byte[]{
+        if (!enqueueClientOutOrClose(new byte[]{
                 SOCKS_VERSION, REP_SUCCESS, RSV_EXPECTED, ATYP_IPV4,
                 bndAddr[0], bndAddr[1], bndAddr[2], bndAddr[3],
                 (byte) ((bndPort >> PORT_SHIFT) & BYTE_MASK),
@@ -360,7 +374,6 @@ public class ClientSession {
                 ByteBuffer in = Buffers.toReadMode(clientIn);
                 if (!enqueueRemoteOut(in)) {
                     clientIn = Buffers.toWriteMode(in);
-                    closeAll("remoteOut overflow");
                     return;
                 }
                 clientIn = null;
@@ -372,7 +385,6 @@ public class ClientSession {
                 ByteBuffer in = Buffers.toReadMode(remoteIn);
                 if (!enqueueClientOut(in)) {
                     remoteIn = Buffers.toWriteMode(in);
-                    closeAll("clientOut overflow");
                     return;
                 }
                 remoteIn = null;
@@ -403,14 +415,19 @@ public class ClientSession {
         }
     }
 
+    private boolean enqueueClientOutOrClose(byte[] data) {
+        if (enqueueClientOut(data)) return true;
+        closeAll("cannot enqueue client reply");
+        return false;
+    }
+
     boolean enqueueClientOut(byte[] data) { return enqueueClientOut(ByteBuffer.wrap(data)); }
 
     boolean enqueueClientOut(ByteBuffer data) {
         if (closed) return false;
         ByteBuffer r = append(clientOut, data);
         if (r == null) {
-            Log.error("%s clientOut overflow, dropping session", tag());
-            closeAll("clientOut overflow");
+            Log.debug("%s clientOut full, backpressure", tag());
             return false;
         }
         clientOut = r;
@@ -421,8 +438,7 @@ public class ClientSession {
         if (closed) return false;
         ByteBuffer r = append(remoteOut, data);
         if (r == null) {
-            Log.error("%s remoteOut overflow, dropping session", tag());
-            closeAll("remoteOut overflow");
+            Log.debug("%s remoteOut full, backpressure", tag());
             return false;
         }
         remoteOut = r;
@@ -453,7 +469,7 @@ public class ClientSession {
     void sendReply(int rep) {
         if (closed) return;
         Log.debug("%s reply REP=0x%02x", tag(), rep);
-        if (!enqueueClientOut(new byte[]{SOCKS_VERSION, (byte) rep, RSV_EXPECTED, ATYP_IPV4, 0, 0, 0, 0, 0, 0})) return;
+        if (!enqueueClientOutOrClose(new byte[]{SOCKS_VERSION, (byte) rep, RSV_EXPECTED, ATYP_IPV4, 0, 0, 0, 0, 0, 0})) return;
         enterClosing();
     }
 

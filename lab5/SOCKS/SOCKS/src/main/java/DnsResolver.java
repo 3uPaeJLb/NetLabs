@@ -23,6 +23,7 @@ public class DnsResolver {
     private static final long NS_PER_MS = 1_000_000L;
     private static final int MAX_PENDING = 60000;
     private static final int MAX_READS_PER_TICK = 64;
+    private static final int MAX_CNAME_DEPTH = 8;
 
     private static final int DNS_PORT = 53;
     private static final int MAX_UDP_PACKET = 1500;
@@ -285,11 +286,22 @@ public class DnsResolver {
 
     private static byte[] extractA(Message m, Name qname) {
         if (m.getRcode() != Rcode.NOERROR) return null;
-        if (m.getHeader().getFlag(Flags.TC)) return null;
-        for (Record r : m.getSection(Section.ANSWER)) {
-            if (r instanceof ARecord a && r.getName().equals(qname)) {
-                return a.getAddress().getAddress();
+        Name current = qname;
+        for (int depth = 0; depth < MAX_CNAME_DEPTH; depth++) {
+            for (Record r : m.getSection(Section.ANSWER)) {
+                if (r instanceof ARecord a && r.getName().equals(current)) {
+                    return a.getAddress().getAddress();
+                }
             }
+            Name next = null;
+            for (Record r : m.getSection(Section.ANSWER)) {
+                if (r instanceof CNAMERecord c && r.getName().equals(current)) {
+                    next = c.getTarget();
+                    break;
+                }
+            }
+            if (next == null) return null;
+            current = next;
         }
         return null;
     }
