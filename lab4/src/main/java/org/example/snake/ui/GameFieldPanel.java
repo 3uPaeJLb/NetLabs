@@ -8,17 +8,14 @@ import org.example.snake.protocol.SnakesProto;
 
 import javax.swing.*;
 import java.awt.*;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.atomic.AtomicInteger;
 
 public class GameFieldPanel extends JPanel {
     private final GameManager gameManager;
     private int cellSize = 20; // Начальный размер ячейки
 
     // Цвета для разных игроков
-    private final Color[] snakeColors = {
+    public static final Color[] snakeColors = {
             new Color(0, 128, 0),    // Зеленый
             new Color(0, 0, 255),    // Синий
             new Color(255, 0, 0),    // Красный
@@ -28,6 +25,11 @@ public class GameFieldPanel extends JPanel {
             new Color(255, 192, 203), // Розовый
             new Color(165, 42, 42)   // Коричневый
     };
+
+    // Единый способ получить цвет змейки по id игрока
+    public static Color getSnakeColor(int playerId) {
+        return snakeColors[Math.floorMod(playerId, snakeColors.length)];
+    }
 
     public GameFieldPanel(GameManager gameManager) {
         this.gameManager = gameManager;
@@ -134,14 +136,9 @@ public class GameFieldPanel extends JPanel {
     }
 
     private void drawSnakes(Graphics2D g2d, SnakesProto.GameState gameState, int offsetX, int offsetY) {
-        Map<Integer, Color> playerColors = new HashMap<>();
-        AtomicInteger colorIndex = new AtomicInteger();
-
         for (SnakesProto.GameState.Snake snake : gameState.getSnakesList()) {
             int playerId = snake.getPlayerId();
-            Color snakeColor = playerColors.computeIfAbsent(playerId,
-                    k -> snakeColors[colorIndex.getAndIncrement() % snakeColors.length]);
-
+            Color snakeColor = getSnakeColor(playerId);
             drawSnake(g2d, snake, snakeColor, playerId == gameManager.getPlayerId(), offsetX, offsetY);
         }
     }

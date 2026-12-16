@@ -2,6 +2,7 @@ package org.example.snake.ui;
 
 import org.example.snake.game.GameManager;
 import org.example.snake.entities.Player;
+import org.example.snake.entities.PlayerStatus;
 import org.example.snake.protocol.SnakesProto;
 
 import javax.swing.*;
@@ -32,7 +33,6 @@ public class PlayersPanel extends JPanel {
 
         add(scrollPane, BorderLayout.CENTER);
 
-        // Изначально показываем сообщение об ожидании
         showWaitingMessage();
     }
 
@@ -101,20 +101,37 @@ public class PlayersPanel extends JPanel {
         panel.setBorder(BorderFactory.createEmptyBorder(5, 5, 5, 5));
         panel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 60));
 
-        // Основная информация
+        // Цветной индикатор змейки игрока — тот же цвет, что и на поле
+        JLabel colorSwatch = new JLabel();
+        colorSwatch.setOpaque(true);
+        colorSwatch.setBackground(GameFieldPanel.getSnakeColor(player.getId()));
+        colorSwatch.setPreferredSize(new Dimension(14, 14));
+        colorSwatch.setBorder(BorderFactory.createLineBorder(Color.DARK_GRAY));
+
+        // Имя игрока рядом с цветным индикатором
         JLabel nameLabel = new JLabel(player.getName());
         nameLabel.setFont(new Font("Arial", Font.BOLD, 14));
+
+        JPanel namePanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 5, 0));
+        namePanel.setOpaque(false);
+        namePanel.add(colorSwatch);
+        namePanel.add(nameLabel);
 
         JLabel scoreLabel = new JLabel("Очки: " + player.getScore());
         scoreLabel.setFont(new Font("Arial", Font.PLAIN, 12));
 
-        JLabel roleLabel = new JLabel(getRoleText(player.getRole()));
+        // Роль (сетевая) + игровой статус
+        String roleText = getRoleText(player.getRole());
+        if (player.getStatus() == PlayerStatus.VIEWING) {
+            roleText += " (наблюдает)";
+        }
+        JLabel roleLabel = new JLabel(roleText);
         roleLabel.setFont(new Font("Arial", Font.ITALIC, 11));
         roleLabel.setForeground(getRoleColor(player.getRole()));
 
         // Панель с информацией
         JPanel infoPanel = new JPanel(new GridLayout(3, 1));
-        infoPanel.add(nameLabel);
+        infoPanel.add(namePanel);
         infoPanel.add(scoreLabel);
         infoPanel.add(roleLabel);
 
@@ -161,8 +178,7 @@ public class PlayersPanel extends JPanel {
         }
     }
 
-    // Сеттер для gameManager, если он не установлен в конструкторе
     public void setGameManager(GameManager gameManager) {
-        // Note: В реальности нужно рефакторить, но для простоты оставим так
+
     }
 }

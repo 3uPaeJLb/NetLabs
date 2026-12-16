@@ -8,24 +8,24 @@ import java.net.UnknownHostException;
 
 public class Player {
     private final int id;
-    private final String name;
-//    private InetAddress ipAddress;
-//    private int port;
+    private String name;
     private InetSocketAddress address;
     private SnakesProto.NodeRole role;
     private SnakesProto.PlayerType type;
     private int score;
+    private PlayerStatus status = PlayerStatus.PLAYING;
 
     public Player(int id, String name, InetSocketAddress address,
                   SnakesProto.NodeRole role, SnakesProto.PlayerType type) {
         this.id = id;
         this.name = name;
-//        this.ipAddress = ipAddress;
-//        this.port = port;
         this.role = role;
         this.type = type;
         this.score = 0;
         this.address = address;
+        this.status = (role == SnakesProto.NodeRole.VIEWER)
+                ? PlayerStatus.VIEWING
+                : PlayerStatus.PLAYING;
     }
 
     public static Player fromProtobuf(SnakesProto.GamePlayer protoPlayer) {
@@ -69,13 +69,12 @@ public class Player {
 
     public int getId() { return id; }
     public String getName() { return name; }
+    public void setName(String name) { this.name = name; }
 
     public InetSocketAddress getAddress() {
         return address;
     }
 
-    //    public InetAddress getIpAddress() { return ipAddress; }
-//    public int getPort() { return port; }
     public SnakesProto.NodeRole getRole() { return role; }
     public void setRole(SnakesProto.NodeRole role) {
         this.role = role;
@@ -84,10 +83,22 @@ public class Player {
     public void setType(SnakesProto.PlayerType type) { this.type = type; }
     public int getScore() { return score; }
     public void setScore(int score) { this.score = score; }
+
+    public PlayerStatus getStatus() { return status; }
+    public void setStatus(PlayerStatus status) { this.status = status; }
+    public boolean isPlaying() { return status == PlayerStatus.PLAYING; }
+    public boolean isViewing() { return status == PlayerStatus.VIEWING; }
+
     public void setAddress(InetSocketAddress address) {
         this.address = address;
     }
-    public void incrementScore() { score++; }
+
+    /** Увеличивает счёт на 1 с насыщением на INT32_MAX. */
+    public void incrementScore() {
+        if (score < Integer.MAX_VALUE) {
+            score++;
+        }
+    }
 
     @Override
     public boolean equals(Object o) {

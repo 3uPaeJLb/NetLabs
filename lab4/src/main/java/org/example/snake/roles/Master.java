@@ -8,7 +8,6 @@ import org.example.snake.game.GameState;
 import org.example.snake.messages.NetworkManager;
 import org.example.snake.protocol.SnakesProto;
 
-import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.util.HashMap;
 import java.util.List;
@@ -17,10 +16,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 public class Master extends Role {
+    // Фиксированные интервалы сетевых таймеров (не зависят от state_delay_ms)
+    private static final long NODE_ACTIVITY_CHECK_INTERVAL_MS = 1000L;
+    private static final long RESEND_INTERVAL_MS = 100L;
+    private static final long ANNOUNCEMENT_INTERVAL_MS = 1000L;
+
     private final GameEngine gameEngine;
 
     private final Map<InetSocketAddress, Integer> playersAddress = new ConcurrentHashMap<>();
     private final Map<Integer, SnakesProto.Direction> pendingDirections = new ConcurrentHashMap<>();
+    // Последний принятый msg_seq для SteerMsg по каждому игроку
+    private final Map<Integer, Long> lastSteerSeq = new ConcurrentHashMap<>();
     private int maxId = -1;
 
     public Master(GameConfig config, NetworkManager networkManager, int playerId, String playerName,
@@ -29,19 +35,25 @@ public class Master extends Role {
         role = NodeRole.MASTER;
         gameEngine = new GameEngine(config);
         gameEngine.setState(state);
+
+        // Восстанавливаем maxId из состояния, чтобы не переиспользовать id вышедших игроков
+        this.maxId = Math.max(state.getMaxPlayerId(), playerId);
     }
 
     public Master(GameConfig config, NetworkManager networkManager, String playerName, OnRoleChangeListener listener){
         super(config, networkManager, 0, playerName, listener, null);
-        playerId = generateNewPlayerId();
         role = NodeRole.MASTER;
-        gameEngine = new GameEngine(config);
+        gameEngine = new GameEngine(config);   // сначала движок
 
-        Player player = new Player(playerId, playerName, new InetSocketAddress("", 0), role.toProtobuf(), SnakesProto.PlayerType.HUMAN);
+        playerId = generateNewPlayerId();      // теперь можно выдавать id
+
+        Player player = new Player(playerId, playerName, new InetSocketAddress("", 0),
+                role.toProtobuf(), SnakesProto.PlayerType.HUMAN);
         boolean success = gameEngine.addPlayer(player);
         masterAddress = networkManager.getMyAddress();
 
         if (success) {
+            gameEngine.getState().updateMaxPlayerId(playerId);
             networkManager.addPlayerAddress(playerId, masterAddress);
             startScheduledTasks();
             System.out.println("Новая игра создана. Вы мастер. ");
@@ -52,28 +64,41 @@ public class Master extends Role {
     }
 
     private void updatePlayers() {
-        var masterId = 0;
-        for (var player: gameEngine.getState().getPlayers()){
+        int masterId = -1;
+        for (var player : gameEngine.getState().getPlayers()) {
             var address = player.getAddress();
-            if (address.equals(myAddress)){
+
+            if (player.getId() == playerId) {
                 player.setRole(SnakesProto.NodeRole.MASTER);
                 continue;
             }
 
-            if (address.equals(masterAddress)){
+            if (address.equals(myAddress)) {
+                player.setRole(SnakesProto.NodeRole.MASTER);
+                continue;
+            }
+
+            if (address.equals(masterAddress)) {
                 masterId = player.getId();
                 continue;
             }
 
             if (address.equals(new InetSocketAddress("", 0))) {
-                masterId = player.getId();
+                if (player.getId() != playerId) {
+                    masterId = player.getId();
+                }
                 continue;
             }
+
             networkManager.addPlayerAddress(player.getId(), address);
             playersAddress.put(address, player.getId());
-            networkManager.sendRoleChangeMessage(player.getId(), address, SnakesProto.NodeRole.MASTER, player.getRole());
+            networkManager.sendRoleChangeMessage(player.getId(), address,
+                    SnakesProto.NodeRole.MASTER, player.getRole());
         }
-        gameEngine.removePlayer(masterId);
+
+        if (masterId != -1) {
+            gameEngine.removePlayer(masterId);
+        }
     }
 
     @Override
@@ -98,12 +123,18 @@ public class Master extends Role {
     }
 
     private void startScheduledTasks() {
-        scheduler.scheduleAtFixedRate(this::checkNodeActivity, 0, config.getStateDelayMs() / 5, TimeUnit.MILLISECONDS);
-        scheduler.scheduleAtFixedRate(this::updateGame, 0, config.getStateDelayMs(), TimeUnit.MILLISECONDS);
-        scheduler.scheduleAtFixedRate(this::resendMessages, config.getStateDelayMs() / 10, config.getStateDelayMs() / 10, TimeUnit.MILLISECONDS);
+        scheduler.scheduleAtFixedRate(this::checkNodeActivity,
+                NODE_ACTIVITY_CHECK_INTERVAL_MS, NODE_ACTIVITY_CHECK_INTERVAL_MS, TimeUnit.MILLISECONDS);
+
+        scheduler.scheduleAtFixedRate(this::updateGame,
+                0, config.getStateDelayMs(), TimeUnit.MILLISECONDS);
+
+        scheduler.scheduleAtFixedRate(this::resendMessages,
+                RESEND_INTERVAL_MS, RESEND_INTERVAL_MS, TimeUnit.MILLISECONDS);
+
         scheduler.scheduleAtFixedRate(() ->
                         networkManager.sendGameAnnouncement(createGameAnnouncement()),
-                0, 1, TimeUnit.SECONDS);
+                0, ANNOUNCEMENT_INTERVAL_MS, TimeUnit.MILLISECONDS);
     }
 
     private void updateGame() {
@@ -112,15 +143,9 @@ public class Master extends Role {
             pendingDirections.clear();
 
             var deputyIsDead = false;
-            var masterIsDead = false;
-            for (var player: deads) {
-                if (player.getId() == playerId)
-                    masterIsDead = true;
-                else if (player.getAddress().equals(deputyAddress))
-                {
+            for (var player : deads) {
+                if (player.getId() != playerId && player.getAddress().equals(deputyAddress)) {
                     deputyIsDead = true;
-                } else {
-                    networkManager.sendRoleChangeMessage(player.getId(), player.getAddress(), role.toProtobuf(), SnakesProto.NodeRole.VIEWER);
                 }
             }
             if (deputyIsDead)
@@ -136,22 +161,12 @@ public class Master extends Role {
             if (state.getStateOrder() != lastStateOrder) {
                 lastStateOrder = state.getStateOrder();
                 var map = new HashMap<Integer, InetSocketAddress>();
-                for (var player: gameEngine.getState().getPlayers()) {
+                for (var player : gameEngine.getState().getPlayers()) {
                     if (player.getRole() != SnakesProto.NodeRole.MASTER) {
                         map.put(player.getId(), player.getAddress());
                     }
                 }
                 networkManager.broadcastState(state, playerId, map);
-            }
-
-            if (masterIsDead) {
-                if (deputyAddress == null) {
-                    listener.leaveGame();
-                } else {
-                    masterAddress = deputyAddress;
-                    networkManager.sendRoleChangeMessage(playersAddress.get(deputyAddress), deputyAddress, SnakesProto.NodeRole.VIEWER, SnakesProto.NodeRole.MASTER);
-                    listener.onRoleChangeRequest(NodeRole.VIEWER);
-                }
             }
 
         } catch (Exception e) {
@@ -163,32 +178,42 @@ public class Master extends Role {
     public void handleJoinRequest(SnakesProto.GameMessage.JoinMsg joinMsg, InetSocketAddress sender, long msgSeq) {
         System.out.println("!!! MASTER: Получен JOIN запрос от " + sender + ", имя: " + joinMsg.getPlayerName());
 
-        // Ищем игрока по имени (а не по адресу, т.к. порт может измениться)
-        Player existingPlayer = findPlayerByName(joinMsg.getPlayerName());
+        Player existingPlayer = findPlayerByAddress(sender);
 
         if (existingPlayer != null) {
-            System.out.println("Найден существующий игрок: " + existingPlayer.getName() + " (ID=" + existingPlayer.getId() + ")");
-            System.out.println("Старый адрес: " + existingPlayer.getAddress() + ", новый адрес: " + sender);
+            System.out.println("Повторный JOIN от существующего игрока ID=" + existingPlayer.getId()
+                    + " (" + existingPlayer.getName() + "), адрес " + sender);
 
-            // Удаляем старый адрес из маппинга
-            InetSocketAddress oldAddress = existingPlayer.getAddress();
-            playersAddress.remove(oldAddress);
-            lastTimeActive.remove(oldAddress);
-
-            // Проверяем, был ли это депутат
-            if (existingPlayer.getRole() == SnakesProto.NodeRole.DEPUTY) {
-                System.out.println("Переподключение депутата");
-                deputyAddress = null; // Временно сбрасываем, обновим после
+            if (joinMsg.getPlayerName() != null && !joinMsg.getPlayerName().isEmpty()) {
+                existingPlayer.setName(joinMsg.getPlayerName());
+            }
+            if (joinMsg.hasPlayerType()) {
+                existingPlayer.setType(joinMsg.getPlayerType());
+            }
+            SnakesProto.NodeRole requestedRole = joinMsg.getRequestedRole();
+            if (requestedRole != null
+                    && (existingPlayer.getRole() == SnakesProto.NodeRole.NORMAL
+                    || existingPlayer.getRole() == SnakesProto.NodeRole.VIEWER)) {
+                existingPlayer.setRole(requestedRole);
             }
 
-            // Удаляем старого игрока
-            gameEngine.removePlayer(existingPlayer.getId());
-            networkManager.removePlayerAddress(existingPlayer.getId());
+            if (existingPlayer.getRole() != SnakesProto.NodeRole.VIEWER
+                    && gameEngine.getState().getSnakeByPlayerId(existingPlayer.getId()) == null) {
+                gameEngine.trySpawnSnakeFor(existingPlayer);
+            }
+
+            playersAddress.put(sender, existingPlayer.getId());
+            networkManager.addPlayerAddress(existingPlayer.getId(), sender);
+            updateNodeActivity(sender);
+
+            networkManager.sendAck(msgSeq, playerId, existingPlayer.getId(), sender);
+            return;
         }
 
-        if (!gameEngine.canAcceptNewPlayers()) {
+        boolean isViewer = joinMsg.getRequestedRole() == SnakesProto.NodeRole.VIEWER;
+        if (!isViewer && !gameEngine.canAcceptNewPlayers()) {
             System.err.println("Нет места для новых игроков");
-            networkManager.sendError("Нет места для новых игроков", sender);
+            networkManager.sendError("Нет места для новых игроков", msgSeq, sender);
             return;
         }
 
@@ -210,9 +235,19 @@ public class Master extends Role {
                 appointDeputy(newPlayerId, sender);
             }
         } else {
-            networkManager.sendError("Не удалось добавить игрока", sender);
+            networkManager.sendError("Не удалось добавить игрока", msgSeq, sender);
             System.err.println("Не удалось добавить игрока " + joinMsg.getPlayerName());
         }
+    }
+
+    private Player findPlayerByAddress(InetSocketAddress address) {
+        if (address == null) return null;
+        for (Player player : gameEngine.getState().getPlayers()) {
+            if (address.equals(player.getAddress())) {
+                return player;
+            }
+        }
+        return null;
     }
 
     private Player findPlayerByName(String playerName) {
@@ -243,12 +278,24 @@ public class Master extends Role {
     @Override
     public void handleSteerMessage(SnakesProto.GameMessage message, InetSocketAddress sender) {
         Integer playerIdFromAddress = playersAddress.get(sender);
-        if (playerIdFromAddress != null) {
-            pendingDirections.put(playerIdFromAddress, message.getSteer().getDirection());
-            networkManager.sendAck(message.getMsgSeq(), playerId, message.getSenderId(), sender);
-        } else {
+        if (playerIdFromAddress == null) {
             System.err.println("Получено STEER сообщение от неизвестного адреса: " + sender);
+            return;
         }
+
+        long seq = message.getMsgSeq();
+        Long lastSeq = lastSteerSeq.get(playerIdFromAddress);
+
+        if (lastSeq != null && seq <= lastSeq) {
+            System.out.println("Ignored outdated STEER from player " + playerIdFromAddress
+                    + ": seq=" + seq + " <= last=" + lastSeq);
+            networkManager.sendAck(message.getMsgSeq(), playerId, message.getSenderId(), sender);
+            return;
+        }
+
+        lastSteerSeq.put(playerIdFromAddress, seq);
+        pendingDirections.put(playerIdFromAddress, message.getSteer().getDirection());
+        networkManager.sendAck(message.getMsgSeq(), playerId, message.getSenderId(), sender);
     }
 
     @Override
@@ -268,7 +315,6 @@ public class Master extends Role {
 
     @Override
     public void joinGame(DiscoveredGame game, SnakesProto.NodeRole role) {
-
     }
 
     @Override
@@ -279,10 +325,12 @@ public class Master extends Role {
     }
 
     private void updateId() {
-        for (var player: gameEngine.getState().getPlayers()) {
+        maxId = Math.max(maxId, gameEngine.getState().getMaxPlayerId());
+        for (var player : gameEngine.getState().getPlayers()) {
             if (player.getId() > maxId)
                 maxId = player.getId();
         }
+        gameEngine.getState().setMaxPlayerId(maxId);
     }
 
     @Override
@@ -296,18 +344,17 @@ public class Master extends Role {
     }
 
     private Player findPlayer(InetSocketAddress address) {
-        for (var player: gameEngine.getState().getPlayers()) {
+        for (var player : gameEngine.getState().getPlayers()) {
             if (player.getAddress().equals(address)) {
                 return player;
             }
         }
-
         return null;
     }
 
     protected void checkNodeActivity(List<InetSocketAddress> adds) {
         boolean deputyDisconnected = false;
-        for (var address: adds){
+        for (var address : adds) {
             Integer playerId = playersAddress.get(address);
             if (playerId != null) {
                 System.out.println("Игрок " + playerId + " отключился по таймауту");
@@ -323,6 +370,7 @@ public class Master extends Role {
                 }
                 gameEngine.removePlayer(playerId);
                 playersAddress.remove(address);
+                lastSteerSeq.remove(playerId);
                 networkManager.removePlayerAddress(playerId);
             }
         }
@@ -370,7 +418,11 @@ public class Master extends Role {
     }
 
     private int generateNewPlayerId() {
-        return ++maxId;
+        int id = ++maxId;
+        if (gameEngine != null && gameEngine.getState() != null) {
+            gameEngine.getState().updateMaxPlayerId(id);
+        }
+        return id;
     }
 
     public GameState getState() {

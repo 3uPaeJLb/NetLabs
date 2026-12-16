@@ -1,6 +1,5 @@
 package org.example.snake.game;
 
-import org.example.snake.config.GameConfig;
 import org.example.snake.entities.Coordinate;
 import org.example.snake.entities.Food;
 import org.example.snake.entities.Player;
@@ -16,6 +15,7 @@ public class GameState {
     private final List<Food> foods;
     private final List<Player> players;
     private int stateOrder;
+    private int maxPlayerId = -1;
 
     public GameState() {
         this.snakes = new CopyOnWriteArrayList<>();
@@ -37,7 +37,9 @@ public class GameState {
         }
 
         for (SnakesProto.GamePlayer protoPlayer : protoState.getPlayers().getPlayersList()) {
-            gameState.players.add(Player.fromProtobuf(protoPlayer));
+            Player player = Player.fromProtobuf(protoPlayer);
+            gameState.players.add(player);
+            gameState.updateMaxPlayerId(player.getId());
         }
 
         return gameState;
@@ -77,27 +79,29 @@ public class GameState {
         foods.add(food);
     }
 
-//    public void removeFood(Coordinate food) {
-//        foods.remove(food);
-//    }
-
-    public void incrementStateOrder() { stateOrder++; }
+    public void incrementStateOrder() {
+        stateOrder++;
+    }
 
     public void addPlayer(Player player) {
         players.add(player);
+        updateMaxPlayerId(player.getId());
     }
 
     public void removePlayer(Player player) {
         players.remove(player);
     }
 
-    public void removeFood(Food food) { foods.remove(food); }
+    public void removeFood(Food food) {
+        foods.remove(food);
+    }
 
     public void clear() {
         snakes.clear();
         foods.clear();
         players.clear();
         stateOrder = 0;
+        maxPlayerId = -1;
     }
 
     public List<Snake> getSnakes() {
@@ -120,6 +124,18 @@ public class GameState {
         this.stateOrder = stateOrder;
     }
 
+    public int getMaxPlayerId() {
+        return maxPlayerId;
+    }
+
+    public void setMaxPlayerId(int maxPlayerId) {
+        this.maxPlayerId = maxPlayerId;
+    }
+
+    public void updateMaxPlayerId(int id) {
+        if (id > maxPlayerId) maxPlayerId = id;
+    }
+
     public int getFoodCount() {
         return foods.size();
     }
@@ -140,10 +156,9 @@ public class GameState {
 
     public SnakesProto.GamePlayers getPlayersProto() {
         var build = SnakesProto.GamePlayers.newBuilder();
-        for(var player: players){
+        for (var player : players) {
             build.addPlayers(player.toProtobuf());
         }
-
         return build.build();
     }
 }

@@ -17,6 +17,7 @@ message GamePlayer {
   optional PlayerType type = 6 [default = HUMAN];
   required int32 score = 7;
   required PlayerStatus status = 8;
+
 }
 
 message GameConfig {

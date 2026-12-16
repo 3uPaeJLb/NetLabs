@@ -10,6 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 public class NetworkManager {
     private static final String MULTICAST_ADDRESS = "239.192.0.4";
@@ -24,6 +25,7 @@ public class NetworkManager {
     private final InetAddress localAddress;
     private final ConcurrentHashMap<Integer, InetSocketAddress> playerAddresses = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Long, PendingMessage> pendingMessages = new ConcurrentHashMap<>();
+    private final AtomicLong msgSeqGenerator = new AtomicLong(0);
 
     private final ScheduledExecutorService receiverScheduler;
     private volatile boolean running = false;
@@ -35,8 +37,6 @@ public class NetworkManager {
         System.out.println("LAN interface: " + (networkInterface != null ? networkInterface.getName() : "none")
                 + ", local address: " + localAddress);
 
-        // Unicast-сокет: привязан к адресу выбранного интерфейса, чтобы unicast шёл через Wi-Fi,
-        // а не через интерфейс по умолчанию (Radmin VPN / Hyper-V и т.п.).
         if (localAddress != null) {
             this.unicastSocket = new DatagramSocket(new InetSocketAddress(localAddress, 0));
         } else {
@@ -44,7 +44,6 @@ public class NetworkManager {
         }
         this.unicastSocket.setSoTimeout(100);
 
-        // Сокет для ОТПРАВКИ multicast — отдельный, привязанный к выбранному интерфейсу.
         MulticastSocket send = new MulticastSocket();
         if (networkInterface != null) {
             send.setNetworkInterface(networkInterface);
@@ -52,7 +51,6 @@ public class NetworkManager {
         send.setTimeToLive(4);
         this.multicastSendSocket = send;
 
-        // Сокет для ПРИЁМА multicast — bind после setNetworkInterface (важно на Windows).
         this.multicastGroup = InetAddress.getByName(MULTICAST_ADDRESS);
         MulticastSocket recv = new MulticastSocket(null);
         recv.setReuseAddress(true);
@@ -180,19 +178,25 @@ public class NetworkManager {
         try { multicastSocket.close(); } catch (Exception ignored) {}
     }
 
+    // ---------- Генерация msg_seq ----------
+
+    private long nextSeq() {
+        return msgSeqGenerator.incrementAndGet();
+    }
+
     // ---------- Отправка ----------
 
     public void sendSteerMessage(SnakesProto.Direction direction, InetSocketAddress master, int playerId) {
         System.out.println("Sending STEER to " + master + " with playerId: " + playerId);
         SnakesProto.GameMessage message = MessageFactory.createSteerMessage(
-                System.currentTimeMillis(), playerId, direction);
+                nextSeq(), playerId, direction);
         sendUnicast(message, master);
         add(message, master);
     }
 
     public void sendMagnetMessage(boolean enabled, InetSocketAddress master, int playerId) {
         SnakesProto.GameMessage message = MessageFactory.createMagnetMessage(
-                System.currentTimeMillis(), playerId, enabled, playerId);
+                nextSeq(), playerId, enabled, playerId);
         sendUnicast(message, master);
         add(message, master);
     }
@@ -200,7 +204,7 @@ public class NetworkManager {
     public void sendJoinMessage(String playerName, String gameName, SnakesProto.NodeRole role, InetSocketAddress master) {
         System.out.println("Sending JOIN to " + master + " for game: " + gameName + " as " + role);
         SnakesProto.GameMessage message = MessageFactory.createJoinMessage(
-                System.currentTimeMillis(), playerName, gameName, role);
+                nextSeq(), playerName, gameName, role);
         sendUnicast(message, master);
         add(message, master);
     }
@@ -227,7 +231,7 @@ public class NetworkManager {
     }
 
     public void sendPing(InetSocketAddress master, int playerId) {
-        var message = MessageFactory.createPingMessage(System.currentTimeMillis(), playerId);
+        var message = MessageFactory.createPingMessage(nextSeq(), playerId);
         sendUnicast(message, master);
         add(message, master);
     }
@@ -239,7 +243,7 @@ public class NetworkManager {
     public void broadcastState(SnakesProto.GameState state, int senderId,
                                Map<Integer, InetSocketAddress> addresses) {
         SnakesProto.GameMessage message = MessageFactory.createStateMessage(
-                System.currentTimeMillis(), senderId, state);
+                nextSeq(), senderId, state);
         for (var entry : addresses.entrySet()) {
             if (entry.getKey() != senderId) {
                 sendUnicast(message, entry.getValue());
@@ -250,31 +254,41 @@ public class NetworkManager {
 
     public void sendGameAnnouncement(SnakesProto.GameAnnouncement announcement) {
         SnakesProto.GameMessage message = MessageFactory.createAnnouncementMessage(
-                System.currentTimeMillis(), announcement);
+                nextSeq(), announcement);
         sendMulticast(message);
     }
 
     public void sendGameAnnouncement(SnakesProto.GameAnnouncement announcement, InetSocketAddress address) {
         SnakesProto.GameMessage message = MessageFactory.createAnnouncementMessage(
-                System.currentTimeMillis(), announcement);
+                nextSeq(), announcement);
         sendUnicast(message, address);
     }
 
-    public void sendError(String errorMessage, InetSocketAddress address) {
+    /**
+     * Отправляет ErrorMsg как ответ на исходный запрос (использует его msg_seq)
+     * и ставит сообщение в очередь повторной отправки до ACK.
+     */
+    public void sendError(String errorMessage, long replyToSeq, InetSocketAddress address) {
         SnakesProto.GameMessage message = MessageFactory.createErrorMessage(
-                System.currentTimeMillis(), 0, errorMessage);
+                replyToSeq, 0, errorMessage);
         sendUnicast(message, address);
+        add(message, address);
+    }
+
+    @Deprecated
+    public void sendError(String errorMessage, InetSocketAddress address) {
+        sendError(errorMessage, nextSeq(), address);
     }
 
     public void sendDiscoverMessage() {
-        SnakesProto.GameMessage message = MessageFactory.createDiscoverMessage(System.currentTimeMillis());
+        SnakesProto.GameMessage message = MessageFactory.createDiscoverMessage(nextSeq());
         sendMulticast(message);
     }
 
     public void sendRoleChangeMessage(int receiverId, InetSocketAddress address,
                                       SnakesProto.NodeRole senderRole, SnakesProto.NodeRole receiverRole) {
         SnakesProto.GameMessage message = MessageFactory.createRoleChangeMessage(
-                System.currentTimeMillis(), 0, receiverId, senderRole, receiverRole);
+                nextSeq(), 0, receiverId, senderRole, receiverRole);
         sendUnicast(message, address);
         add(message, address);
     }
@@ -285,11 +299,12 @@ public class NetworkManager {
         try {
             byte[] data = message.toByteArray();
             DatagramPacket packet = new DatagramPacket(data, data.length, multicastGroup, MULTICAST_PORT);
-            unicastSocket.send(packet);   // ← порт 63036, тот же, что слушает receiveUnicast
+            unicastSocket.send(packet);
         } catch (IOException e) {
             System.err.println("Failed to send multicast: " + e.getMessage());
         }
     }
+
     // ---------- Приём ----------
 
     private void startReceivers() {

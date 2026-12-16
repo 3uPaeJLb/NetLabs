@@ -6,6 +6,8 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class Snake {
+    public static final int MAX_LENGTH = 32;
+
     private int playerId;
     private final List<Coordinate> points;
     private SnakesProto.GameState.Snake.SnakeState state;
@@ -26,19 +28,19 @@ public class Snake {
 
     public static Snake createNewSnake(int playerId, Coordinate head) {
         List<Coordinate> points = new ArrayList<>();
-        points.add(head);
+        points.add(new Coordinate(head.getX(), head.getY()));
 
-        var direction = getRandomDirection();
+        Direction direction = getRandomDirection();
+        Direction tailDir = direction.getOpposite();
 
-        Direction tailDirection = direction.getOpposite();
-        Coordinate tail = new Coordinate(0, 0).move(tailDirection);
-        points.add(tail);
+        Coordinate step = new Coordinate(0, 0).move(tailDir);
+        points.add(new Coordinate(step.getX(), step.getY()));
 
         return new Snake(playerId, points, direction,
                 SnakesProto.GameState.Snake.SnakeState.ALIVE);
     }
 
-    private static Direction getRandomDirection(){
+    private static Direction getRandomDirection() {
         var r = Math.random();
         if (r < 0.25) return Direction.UP;
         if (r < 0.5) return Direction.DOWN;
@@ -46,8 +48,20 @@ public class Snake {
         return Direction.RIGHT;
     }
 
-    public void eat(){
-        grow = true;
+    public void eat() {
+        // Рост ограничен 32 клетками (голова + тело)
+        if (currentLength() < MAX_LENGTH) {
+            grow = true;
+        }
+    }
+
+    private int currentLength() {
+        if (points.isEmpty()) return 0;
+        int len = 1; // голова
+        for (int i = 1; i < points.size(); i++) {
+            len += Math.abs(points.get(i).getX()) + Math.abs(points.get(i).getY());
+        }
+        return len;
     }
 
     public void zombie() {
@@ -56,7 +70,9 @@ public class Snake {
     }
 
     public void moveHead(int fieldWidth, int fieldHeight) {
-        if (requestedDirection != null && !headDirection.isOpposite(requestedDirection) && !headDirection.equals(requestedDirection)) {
+        if (requestedDirection != null
+                && !headDirection.isOpposite(requestedDirection)
+                && !headDirection.equals(requestedDirection)) {
             headDirection = requestedDirection;
             points.add(1, new Coordinate(0, 0).move(headDirection.getOpposite()));
         } else {
@@ -64,13 +80,12 @@ public class Snake {
         }
 
         points.get(0).move(headDirection, fieldWidth, fieldHeight);
-
     }
 
     public void moveTail() {
         if (!grow) {
             points.get(points.size() - 1).absoluteDec();
-            if (points.get(points.size() - 1).equals(new Coordinate(0,0))){
+            if (points.get(points.size() - 1).equals(new Coordinate(0, 0))) {
                 points.remove(points.size() - 1);
             }
         }
@@ -78,27 +93,33 @@ public class Snake {
     }
 
     public boolean collision(int fieldWidth, int fieldHeight) {
-        var p1 = new Coordinate(points.get(0).getX(), points.get(0).getY());
-        p1.move(headDirection.getOpposite(), fieldWidth, fieldHeight);
-        for (var i = 1; i < points.size(); ++i){
-            var direction = getDirectionByOffset(points.get(i));
-            var p2 = Coordinate.add(p1, points.get(i), fieldWidth, fieldHeight);
-            if (points.get(0).onLine(p1, p2, direction))
-                return true;
-            p1 = p2;
-        }
-
-        var d = getAllCellsAbsolute(fieldWidth, fieldHeight);
-        d.remove(0);
-        if (d.contains(getHeadAbsolute())) {
+        Coordinate head = points.get(0);
+        if (head.getX() < 0 || head.getX() >= fieldWidth
+                || head.getY() < 0 || head.getY() >= fieldHeight) {
             return true;
         }
 
+        List<Coordinate> cells = getAllCellsAbsolute(fieldWidth, fieldHeight);
+        for (int i = 1; i < cells.size(); i++) {
+            if (cells.get(i).equals(head)) return true;
+        }
         return false;
     }
 
-    private Direction getDirectionByOffset(Coordinate offset){
-        if (offset.getX() == 0){
+    public boolean collision(Coordinate other, int fieldWidth, int fieldHeight) {
+        var p1 = points.get(0);
+        for (var i = 1; i < points.size(); ++i) {
+            var direction = getDirectionByOffset(points.get(i));
+            var p2 = Coordinate.add(p1, points.get(i), fieldWidth, fieldHeight);
+            if (other.onLine(p1, p2, direction))
+                return true;
+            p1 = p2;
+        }
+        return false;
+    }
+
+    private Direction getDirectionByOffset(Coordinate offset) {
+        if (offset.getX() == 0) {
             if (offset.getY() > 0) return Direction.DOWN;
             else return Direction.UP;
         }
@@ -107,19 +128,6 @@ public class Snake {
             else return Direction.LEFT;
         }
         return Direction.UP;
-    }
-
-    public boolean collision(Coordinate other, int fieldWidth, int fieldHeight) {
-        var p1 = points.get(0);
-        for (var i = 1; i < points.size(); ++i){
-            var direction = getDirectionByOffset(points.get(i));
-            var p2 = Coordinate.add(p1, points.get(i), fieldWidth, fieldHeight);
-            if (other.onLine(p1, p2, direction))
-                return true;
-            p1 = p2;
-        }
-
-        return false;
     }
 
     public void requestDirection(Direction newDirection) {
@@ -137,7 +145,7 @@ public class Snake {
         var lastPoint = points.get(0);
         cells.add(points.get(0));
         var zero = new Coordinate(0, 0);
-        for (var i = 1; i < points.size(); ++i){
+        for (var i = 1; i < points.size(); ++i) {
             var curPoint = new Coordinate(points.get(i).getX(), points.get(i).getY());
             var nextPoint = Coordinate.add(lastPoint, curPoint, fieldWidth, fieldHeight);
             while (!curPoint.equals(zero)) {
