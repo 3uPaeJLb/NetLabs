@@ -1,3 +1,4 @@
+
 package org.example.snake.game;
 
 import org.example.snake.cheat.MagnetCheat;
@@ -25,6 +26,9 @@ public class GameEngine {
     private final int foodStatic;
     private final MagnetCheat magnetCheat = new MagnetCheat();
     private final Random random = new Random();
+
+    // Координата головы и направление, для которого проверено место хвоста.
+    private record SpawnPosition(Coordinate head, Direction direction) {}
 
     public MagnetCheat getMagnetCheat() { return magnetCheat; }
 
@@ -71,7 +75,7 @@ public class GameEngine {
     public boolean addPlayer(Player player) {
         if (state.getPlayers().size() >= MAX_PLAYERS) return false;
 
-        boolean isViewer = player.getRole() == SnakesProto.NodeRole.VIEWER;
+        boolean isViewer = player.getStatus() == PlayerStatus.VIEWING;
 
         if (isViewer) {
             state.addPlayer(player);
@@ -80,28 +84,36 @@ public class GameEngine {
 
         if (countAliveSnakes() >= MAX_SNAKES) return false;
 
-        Coordinate spawnPoint = findSpawnPoint();
-        if (spawnPoint == null) return false;
+        SpawnPosition spawnPosition = findSpawnPoint();
+        if (spawnPosition == null) return false;
 
         state.addPlayer(player);
-        state.addSnake(Snake.createNewSnake(player.getId(), spawnPoint));
+        state.addSnake(Snake.createNewSnake(
+                player.getId(), spawnPosition.head(), spawnPosition.direction()));
+
+        // После появления новой змейки сразу поддерживаем целевое количество еды.
+        spawnFood();
         return true;
     }
 
     /**
      * Попытаться создать змейку уже существующему игроку (например, при повторном JOIN
-     * после потери змейки). Ничего не делает, если змейка уже есть или игрок — VIEWER.
+     * после потери змейки). Ничего не делает, если змейка уже есть или игровой статус игрока — VIEWING.
      */
     public void trySpawnSnakeFor(Player player) {
         if (player == null) return;
-        if (player.getRole() == SnakesProto.NodeRole.VIEWER) return;
+        if (player.getStatus() == PlayerStatus.VIEWING) return;
         if (state.getSnakeByPlayerId(player.getId()) != null) return;
         if (countAliveSnakes() >= MAX_SNAKES) return;
 
-        Coordinate spawnPoint = findSpawnPoint();
-        if (spawnPoint == null) return;
+        SpawnPosition spawnPosition = findSpawnPoint();
+        if (spawnPosition == null) return;
 
-        state.addSnake(Snake.createNewSnake(player.getId(), spawnPoint));
+        state.addSnake(Snake.createNewSnake(
+                player.getId(), spawnPosition.head(), spawnPosition.direction()));
+
+        // После появления новой змейки сразу поддерживаем целевое количество еды.
+        spawnFood();
     }
 
     public void removePlayer(int playerId) {
@@ -140,45 +152,61 @@ public class GameEngine {
         }
     }
 
+    /**
+     * Все столкновения одного хода определяются по одному и тому же снимку
+     * состояния. Только после этого начисляются очки и погибают змейки.
+     */
     private void checkCollisions() {
         List<Snake> snakes = new ArrayList<>(state.getSnakes());
-
+        Set<Snake> aliveAtStart = new HashSet<>();
         Set<Snake> dying = new HashSet<>();
-        Map<Snake, Snake> killerOf = new HashMap<>();
 
-        for (Snake snake1 : snakes) {
-            if (snake1.getState() != SnakesProto.GameState.Snake.SnakeState.ALIVE) continue;
+        for (Snake snake : snakes) {
+            if (snake.getState() == SnakesProto.GameState.Snake.SnakeState.ALIVE) {
+                aliveAtStart.add(snake);
+            }
+        }
 
-            Coordinate head = snake1.getHeadAbsolute();
+        // Этап 1. Находим все змейки, которые столкнулись в этом ходу.
+        for (Snake snake : aliveAtStart) {
+            Coordinate head = snake.getHeadAbsolute();
 
-            if (snake1.collision(width, height)) {
-                dying.add(snake1);
-                killerOf.put(snake1, snake1);
-                continue;
+            if (snake.collision(width, height)) {
+                dying.add(snake);
             }
 
-            for (Snake snake2 : snakes) {
-                if (snake2 == snake1) continue;
-                if (snake2.collision(head, width, height)) {
-                    dying.add(snake1);
-                    killerOf.put(snake1, snake2);
-                    break;
+            // Не прекращаем проверку после собственного столкновения:
+            // проверяем голову со всеми остальными змейками.
+            for (Snake other : snakes) {
+                if (other == snake) continue;
+                if (other.collision(head, width, height)) {
+                    dying.add(snake);
                 }
             }
         }
 
+        // Этап 2. Начисляем очки по исходному снимку.
+        // Змейка, которая погибает в этом же ходу, всё ещё может получить очко.
         for (Snake dead : dying) {
-            Snake killer = killerOf.get(dead);
-            if (killer != null && killer != dead
-                    && killer.getState() == SnakesProto.GameState.Snake.SnakeState.ALIVE
-                    && !dying.contains(killer)) {
-                Player killerPlayer = state.getPlayer(killer.getPlayerId());
-                if (killerPlayer != null) {
-                    killerPlayer.incrementScore();
+            Coordinate deadHead = dead.getHeadAbsolute();
+            Set<Snake> awarded = new HashSet<>();
+
+            for (Snake other : aliveAtStart) {
+                if (other == dead) continue;
+                if (other.collision(deadHead, width, height)) {
+                    awarded.add(other);
+                }
+            }
+
+            for (Snake killer : awarded) {
+                Player player = state.getPlayer(killer.getPlayerId());
+                if (player != null) {
+                    player.incrementScore();
                 }
             }
         }
 
+        // Этап 3. Применяем смерти только после обработки всех столкновений.
         for (Snake dead : dying) {
             dead.kill();
         }
@@ -198,7 +226,11 @@ public class GameEngine {
         }
     }
 
-    private Coordinate findSpawnPoint() {
+    /**
+     * Находит свободную позицию головы и направление, при котором
+     * клетка хвоста также допустима. Возвращает оба значения вместе.
+     */
+    private SpawnPosition findSpawnPoint() {
         List<Coordinate> candidates = new ArrayList<>();
         for (int x = 0; x < width; x++) {
             for (int y = 0; y < height; y++) {
@@ -212,18 +244,16 @@ public class GameEngine {
         Collections.shuffle(candidates, random);
 
         for (Coordinate center : candidates) {
-            for (Direction dir : Direction.values()) {
+            for (Direction direction : Direction.values()) {
                 Coordinate head = new Coordinate(center.getX(), center.getY());
-                Direction tailDir = dir.getOpposite();
-                Coordinate step = new Coordinate(0, 0).move(tailDir);
-
-                Coordinate tailCell = new Coordinate(
-                        Math.floorMod(head.getX() + step.getX(), width),
-                        Math.floorMod(head.getY() + step.getY(), height)
-                );
+                Direction tailDirection = direction.getOpposite();
+                Coordinate tailCell = head.move(tailDirection);
+                tailCell = new Coordinate(
+                        Math.floorMod(tailCell.getX(), width),
+                        Math.floorMod(tailCell.getY(), height));
 
                 if (!hasFoodAt(head) && !hasFoodAt(tailCell)) {
-                    return center;
+                    return new SpawnPosition(head, direction);
                 }
             }
         }

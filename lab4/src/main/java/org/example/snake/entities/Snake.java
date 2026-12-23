@@ -1,3 +1,4 @@
+
 package org.example.snake.entities;
 
 import org.example.snake.protocol.SnakesProto;
@@ -26,15 +27,20 @@ public class Snake {
         this.state = state;
     }
 
+    /** Создаёт змейку со случайным направлением (для старых вызовов). */
     public static Snake createNewSnake(int playerId, Coordinate head) {
+        return createNewSnake(playerId, head, getRandomDirection());
+    }
+
+    /** Создаёт змейку с направлением, выбранным при поиске точки появления. */
+    public static Snake createNewSnake(int playerId, Coordinate head, Direction direction) {
         List<Coordinate> points = new ArrayList<>();
         points.add(new Coordinate(head.getX(), head.getY()));
 
-        Direction direction = getRandomDirection();
-        Direction tailDir = direction.getOpposite();
-
-        Coordinate step = new Coordinate(0, 0).move(tailDir);
-        points.add(new Coordinate(step.getX(), step.getY()));
+        // Смещение хвоста относительно головы противоположно направлению движения.
+        Direction tailDirection = direction.getOpposite();
+        Coordinate tailOffset = new Coordinate(0, 0).move(tailDirection);
+        points.add(tailOffset);
 
         return new Snake(playerId, points, direction,
                 SnakesProto.GameState.Snake.SnakeState.ALIVE);

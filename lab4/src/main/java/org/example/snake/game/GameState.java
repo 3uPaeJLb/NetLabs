@@ -3,6 +3,7 @@ package org.example.snake.game;
 import org.example.snake.entities.Coordinate;
 import org.example.snake.entities.Food;
 import org.example.snake.entities.Player;
+import org.example.snake.entities.PlayerStatus;
 import org.example.snake.entities.Snake;
 import org.example.snake.protocol.SnakesProto;
 
@@ -24,20 +25,39 @@ public class GameState {
         this.stateOrder = 0;
     }
 
-    public static GameState fromProtobuf(SnakesProto.GameState protoState) {
+    public static GameState fromProtobuf(
+            SnakesProto.GameState protoState) {
+
         GameState gameState = new GameState();
         gameState.stateOrder = protoState.getStateOrder();
 
-        for (SnakesProto.GameState.Snake protoSnake : protoState.getSnakesList()) {
+        for (SnakesProto.GameState.Snake protoSnake
+                : protoState.getSnakesList()) {
+
             gameState.snakes.add(Snake.fromProtobuf(protoSnake));
         }
 
-        for (SnakesProto.GameState.Coord protoFood : protoState.getFoodsList()) {
-            gameState.foods.add(new Food(Coordinate.fromProtobuf(protoFood)));
+        for (SnakesProto.GameState.Coord protoFood
+                : protoState.getFoodsList()) {
+
+            gameState.foods.add(
+                    new Food(Coordinate.fromProtobuf(protoFood))
+            );
         }
 
-        for (SnakesProto.GamePlayer protoPlayer : protoState.getPlayers().getPlayersList()) {
+        for (SnakesProto.GamePlayer protoPlayer
+                : protoState.getPlayers().getPlayersList()) {
+
             Player player = Player.fromProtobuf(protoPlayer);
+
+            // Статус восстанавливается независимо от сетевой роли.
+            // Наличие змейки означает PLAYING, отсутствие — VIEWING.
+            player.setStatus(
+                    gameState.getSnakeByPlayerId(player.getId()) != null
+                            ? PlayerStatus.PLAYING
+                            : PlayerStatus.VIEWING
+            );
+
             gameState.players.add(player);
             gameState.updateMaxPlayerId(player.getId());
         }
@@ -46,7 +66,8 @@ public class GameState {
     }
 
     public SnakesProto.GameState toProtobuf() {
-        SnakesProto.GameState.Builder stateBuilder = SnakesProto.GameState.newBuilder();
+        SnakesProto.GameState.Builder stateBuilder =
+                SnakesProto.GameState.newBuilder();
 
         stateBuilder.setStateOrder(stateOrder);
 
@@ -58,10 +79,13 @@ public class GameState {
             stateBuilder.addFoods(food.getCoordinate().toProtobuf());
         }
 
-        SnakesProto.GamePlayers.Builder playersBuilder = SnakesProto.GamePlayers.newBuilder();
+        SnakesProto.GamePlayers.Builder playersBuilder =
+                SnakesProto.GamePlayers.newBuilder();
+
         for (Player player : players) {
             playersBuilder.addPlayers(player.toProtobuf());
         }
+
         stateBuilder.setPlayers(playersBuilder);
 
         return stateBuilder.build();
@@ -133,7 +157,9 @@ public class GameState {
     }
 
     public void updateMaxPlayerId(int id) {
-        if (id > maxPlayerId) maxPlayerId = id;
+        if (id > maxPlayerId) {
+            maxPlayerId = id;
+        }
     }
 
     public int getFoodCount() {
@@ -156,9 +182,11 @@ public class GameState {
 
     public SnakesProto.GamePlayers getPlayersProto() {
         var build = SnakesProto.GamePlayers.newBuilder();
+
         for (var player : players) {
             build.addPlayers(player.toProtobuf());
         }
+
         return build.build();
     }
 }
